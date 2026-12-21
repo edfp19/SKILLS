@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>__TITLE__</title>
 <style>
-__FONTS__
 html,body{margin:0;background:#f5f1e8;overflow:hidden}
 canvas{display:block;width:1920px;height:1080px}
 </style></head><body><canvas id="c" width="1920" height="1080"></canvas>
@@ -91,5 +90,4 @@ window.seek=function(t){
   g.save();g.globalAlpha=.075;g.globalCompositeOperation='multiply';g.fillStyle=g.createPattern(grain,'repeat');g.fillRect(0,0,W,H);g.restore();
   return warn.slice();
 };
-document.fonts.ready.then(()=>Promise.all(['900 40px Archivo','800 40px Archivo','700 40px Archivo','500 40px Archivo','700 40px Literata','400 40px Literata','italic 500 40px Literata','italic 400 40px Literata'].map(f=>document.fonts.load(f)))).then(()=>{window.READY=true;seek(0)});
 </script></body></html>

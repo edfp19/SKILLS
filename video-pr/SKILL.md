@@ -21,29 +21,28 @@ Folders:
 
 | Folder | Path | Holds |
 |---|---|---|
-| Workdir `$W` | `<session scratchpad>/video-pr-<slug>` | venv, models, fonts, wavs, `video.mp4`. Deleted after the pass (step 6). |
+| Workdir `$W` | `<session scratchpad>/video-pr-<slug>` | venv, models, fonts, wavs, `seg/` (scene cache), `video.mp4`. Deleted after the pass (step 6). |
 | Output `$OUT` | `~/videos/<slug>/` (outside any repo), or the folder the user names | While building: `facts.md`, `respell.json`, `scenes.html`, `stills/`. After the pass: only `<slug>.mp4`, `script.md`, `script.json`. |
 
 ## Prerequisites
 
-Machine: Linux or macOS, no GPU needed. The reference run used about 2.8 GB of RAM. Check free memory first (`free -m`); with much less, ask the user.
-`setup.sh` is safe to run again. Measured workdir size: about 340 MB of models and 330 MB of venv.
+Machine: Linux or macOS, no GPU and no browser needed. The render needs about 1.3 GB of free RAM with its default 2 jobs (measured; `JOBS=1`: 0.6 GB). Check free memory first (`free -m`); with less than 1.5 GB, set `JOBS=1` or ask the user.
+`setup.sh` is safe to run again. Measured workdir size: about 340 MB of models, 330 MB of venv, 35 MB of `node_modules`, 2 MB of fonts, plus the scene cache and `video.mp4` (about 40 MB each for 3 minutes).
 
 | Tool | How `setup.sh` gets it |
 |---|---|
 | `uv`, `node`, `npm`, `curl` | Must be on the machine already |
-| Chrome or Chromium | Must be installed. `capture.mjs` looks in the usual paths; set `CHROME=/path` otherwise |
 | Python 3.11 venv | `uv venv` in `$W/.venv`, with `kokoro-onnx soundfile numpy imageio-ffmpeg` |
 | Kokoro voice model | `curl` of `kokoro-v1.0.onnx` and `voices-v1.0.bin` into `$W/models` |
 | ffmpeg (libx264, aac) | Symlink `$W/bin/ffmpeg` to the `imageio-ffmpeg` binary |
-| `playwright-core` | `npm i` in `$W` (no browser download) |
-| Fonts | Google Fonts variable woff2 into `$W/fonts`: Archivo 500 to 900, Literata 400 to 700 normal and italic |
+| `@napi-rs/canvas` | `npm i` in `$W`: Skia, the 2D engine of Chrome, with prebuilt binaries |
+| Fonts | Google Fonts static TTF, one file per weight, into `$W/fonts`: Archivo 500 to 900, Literata 400 to 700 normal and italic |
 
 ## Constraints
 
 - The voice is local only (Kokoro ONNX). Never send the script to a cloud TTS without the user's OK. It holds internal detail.
-- Capture is frame by frame: about 7.7k frames for 4 minutes, about 30 minutes. Never record in real time.
-- One browser page. `capture.mjs` closes it at the end. Do not run a second capture or a test gate at the same time.
+- `render.mjs` draws frame by frame in Node, with no browser. Measured on a 3:04 video (5,516 frames, 8 cores): 88 s with 2 jobs, 0.7 s when no scene changed, 14 s when one scene changed. The old Chrome capture took about 595 s for the same video.
+- Do not run a second render or a test gate at the same time.
 - No music unless the user supplies a licensed track.
 - Model split: the orchestrator (the main session) owns the brief, the fact-check and the final review. Sonnet `executor` agents write the script and build. Use a fresh executor for each fix round.
 
@@ -121,19 +120,20 @@ Run `free -m` first. Never run two heavy steps at once.
    - Each scene: headline(u,[{t:S(0),text,hl}]) with one cue per sentence or two, then the diagram of "visual".
    - Drawing is a pure function of t. No Math.random (use rnd(n)), no Date, no timers.
    - Colors: INK, CAR = <meaning>, BLU = <meaning>, YEL for highlighter swipes only.
-   - Use only font weights that exist in $W/fonts, and list each one in the document.fonts.load list at the end.
+   - Use only font weights that exist in $W/fonts (Archivo 500 to 900, Literata 400 to 700). render.mjs prints any other as "missing fonts".
    - Give txt a maxW so text shrinks and is never cut. Keep all text between x=50 and x=1870.
 6. $W/.venv/bin/python $SK/scripts/build.py $W $OUT/script.json $W/scenes.tpl.html $OUT/scenes.html
-7. node $SK/scripts/capture.mjs $W $OUT/scenes.html
-   Optional draft first: add the argument 1 for 1 frame per second, then
-   bash $SK/scripts/mux.sh $W $OUT/scenes.html $OUT/draft.mp4, view the stills, fix, and delete draft.mp4 before the full capture.
-   Start it with run_in_background (about 30 minutes, longer than a foreground call allows). No nohup. Wait for its
-   exit. Read the "layout warnings" line and any "ERR" line.
+7. Draft: node $SK/scripts/render.mjs $W $OUT/scenes.html --stills
+   It writes $OUT/stills/sNN-30.png, -60 and -90 (that % of each scene) in about 20 s. View them, fix the template
+   copy, run step 6 and this step again until they are right.
+   Then the video: node $SK/scripts/render.mjs $W $OUT/scenes.html, in the foreground with a 600000 ms timeout
+   (about 90 s for 3 minutes). It renders each scene as a cached segment, so a later run renders only the scenes
+   that changed. Read the "done" line: "missing fonts" must be [], "layout warnings" read and resolved, no "ERR" line.
 8. bash $SK/scripts/mux.sh $W $OUT/scenes.html $OUT/$SLUG.mp4
    It fails if video and audio differ by more than 0.2 s. The Video stream line must say yuv420p, not yuvj420p.
 9. View every $OUT/stills/sNN.png with the Read tool. Check: fallback fonts (serif or system sans in place of Archivo
    and Literata), cut text, overlaps, empty frames, a diagram that does not match the sentence spoken at that time.
-   Fix the template copy, then run steps 6 to 9 again. Audio stays as it is.
+   Fix the template copy, then run steps 6 to 9 again: only the changed scenes render again. Audio stays as it is.
 Report: voice and its measured pitch, the respell map, duration of video/audio/out, layout warnings, what you fixed
 after the stills, and every deviation from this brief.
 ```
@@ -197,11 +197,11 @@ ls "$OUT"   # expect: <slug>.mp4 script.md script.json
 
 ## Verification checklist
 
-- [ ] `free -m` checked before setup and before capture.
+- [ ] `free -m` checked before setup and before the render.
 - [ ] Every number in `script.json` traced to the source, with its qualifier, before TTS.
 - [ ] Narration between 450 and 600 words. Video between 3:00 and 4:00, or the report states the real length.
 - [ ] `timing.json` has one entry per scene. Every scene that needs a diagram has its `SCN[id]`.
-- [ ] Capture ended with "done N frames". No "ERR" line. Layout warnings read and resolved.
+- [ ] Render ended with "done N frames". No "ERR" line. "missing fonts" is []. Layout warnings read and resolved.
 - [ ] Durations of video, audio and output match within 0.2 s. Streams: h264 yuv420p 1920x1080 30 fps, aac.
 - [ ] Every still viewed by the executor. 3 key stills viewed by the orchestrator.
 - [ ] After the pass: `$W` deleted, `$OUT` holds only `<slug>.mp4`, `script.md`, `script.json`. Nothing written in a repo.
@@ -218,16 +218,16 @@ ls "$OUT"   # expect: <slug>.mp4 script.md script.json
 | Voice picked by name | Run `--test`, measure pitch, pick the lowest clear voice |
 | TTS reads "SQL" as a word, or a date or "404" badly | Add it to `respell.json`. The script text stays as written. |
 | Script sent to a cloud TTS | Local Kokoro only, unless the user agrees |
-| Capture in a foreground call times out | Run it in the background and wait for the exit |
-| Real-time screen recording | Frame by frame only, through `window.seek(t)` |
-| Output stream says `yuvj420p` (washed colors in some players) | `capture.mjs` sets `scale=out_range=tv`; keep it. For an old file: `$W/bin/ffmpeg -i in.mp4 -vf scale=out_range=tv -pix_fmt yuv420p -color_range tv -c:v libx264 -crf 20 -c:a copy out.mp4` |
-| Template uses a weight outside the fetched ranges (Archivo 500 to 900, Literata 400 to 700) | The browser takes the nearest weight, so the look shifts. Stay inside the ranges. |
-| A used weight is missing from the `document.fonts.load` list | Add it. A face that is not loaded draws the first frames in a fallback font. |
-| Font file with another name pattern | `build.py` reads `Family-wmin_wmax-style.woff2` (`Archivo-500_900-normal.woff2`) or `Family-weight-style.woff2`. No hyphen in the family name. |
-| `S(3)` in a scene with 3 sentences | Read the sentence count in `timing.json`. An index out of range stops the capture. |
+| Render in a foreground call with the default 2-minute timeout | Give the call a 600000 ms timeout |
+| Real-time screen recording, or a browser capture | Frame by frame in Node only, through `render.mjs` and `window.seek(t)` |
+| Output stream says `yuvj420p` (washed colors in some players) | `render.mjs` sets `scale=out_range=tv`; keep it. For an old file: `$W/bin/ffmpeg -i in.mp4 -vf scale=out_range=tv -pix_fmt yuv420p -color_range tv -c:v libx264 -crf 20 -c:a copy out.mp4` |
+| Template uses a weight outside the fetched ranges (Archivo 500 to 900, Literata 400 to 700) | render.mjs draws the nearest weight and lists it under "missing fonts". Stay inside the ranges. |
+| Variable woff2 fonts in `$W/fonts` | Skia draws every weight of a variable font the same. `setup.sh` fetches one static TTF per weight, named `Family-weight-style.ttf`. |
+| Render runs out of memory beside another job | `JOBS=1` (0.6 GB, 117 s for 3 minutes) |
+| `S(3)` in a scene with 3 sentences | Read the sentence count in `timing.json`. An index out of range prints "ERR" for that scene. |
 | Title card edited in the template | Set `title`, `subtitle`, `kicker` in script.json; build.py fills them in |
 | `Math.random` or time-based animation | Draw from `u` only, use `rnd(n)` for noise |
-| Text cut at the edge | Give `txt` a `maxW`. Read the "layout warnings" of the capture. |
+| Text cut at the edge | Give `txt` a `maxW`. Read the "layout warnings" of the render. |
 | Music added from the web | No music unless the user gives a licensed file |
 | Workdir inside a repo, or build files left after the pass | `$W` in the scratchpad, deleted in step 6; `$OUT` keeps the three deliverables only |
 | The same executor fixes its own build for many rounds | Fresh executor per fix round, with the still that shows the defect |
